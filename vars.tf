@@ -69,10 +69,15 @@ variable "devsecops_instance_type" {
 }
 
 variable "github_webhook_secret" {
-  description = "Secret for GitHub webhook validation"
+  description = "Secret for GitHub webhook validation - set a real value in terraform.tfvars before applying, the default is a placeholder and would ship as a well-known, predictable secret"
   type        = string
   default     = "your-webhook-secret-here"
   sensitive   = true
+
+  validation {
+    condition     = var.github_webhook_secret != "your-webhook-secret-here" && length(var.github_webhook_secret) >= 20
+    error_message = "github_webhook_secret must be overridden with a real, random value (>= 20 chars) - e.g. `openssl rand -hex 20` - not left as the placeholder default."
+  }
 }
 
 variable "sonarqube_admin_password" {
@@ -80,5 +85,41 @@ variable "sonarqube_admin_password" {
   type        = string
   default     = "admin123!"
   sensitive   = true
+}
+
+# CIDR blocks for security group restrictions. These were declared three times over (once
+# correctly, twice as an exact-duplicate leftover in vars-tmp-cascade.tf / vars.cascade-tmp.tf)
+# but never actually referenced anywhere - devsecops-server.tf's security group had
+# cidr_blocks = ["0.0.0.0/0"] hardcoded into every rule instead of reading these. Consolidated
+# here and wired into the security group; still defaults to 0.0.0.0/0 (same behavior as before)
+# but is now something you can actually restrict without editing devsecops-server.tf.
+variable "allowed_ssh_cidr" {
+  description = "CIDR block allowed to SSH to the DevSecOps server (set to your IP for production)"
+  type        = string
+  default     = "0.0.0.0/0" # WARNING: Open to the world for demo. Restrict in production.
+}
+
+variable "allowed_jenkins_cidr" {
+  description = "CIDR block allowed to access Jenkins web UI (set to your IP for production)"
+  type        = string
+  default     = "0.0.0.0/0" # WARNING: Open to the world for demo. Restrict in production.
+}
+
+variable "allowed_sonarqube_cidr" {
+  description = "CIDR block allowed to access SonarQube web UI (set to your IP for production)"
+  type        = string
+  default     = "0.0.0.0/0" # WARNING: Open to the world for demo. Restrict in production.
+}
+
+variable "allowed_https_cidr" {
+  description = "CIDR block allowed to access HTTPS (set to your IP for production)"
+  type        = string
+  default     = "0.0.0.0/0" # WARNING: Open to the world for demo. Restrict in production.
+}
+
+variable "allowed_http_cidr" {
+  description = "CIDR block allowed to access HTTP (set to your IP for production)"
+  type        = string
+  default     = "0.0.0.0/0" # WARNING: Open to the world for demo. Restrict in production.
 }
 
