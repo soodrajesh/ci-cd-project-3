@@ -46,7 +46,6 @@ Compared to a managed alternative like SonarCloud or GitHub Advanced Security, t
 
 ## Deliberately out of scope
 
-- Git history still has the credentials that used to sit in `terraform.tfstate`/`terraform.tfvars` - a proper purge needs `git filter-repo` and a force-push, a bigger call than a default action.
 - The GitHub webhook is signed now, but Jenkins isn't yet configured to verify that signature, and transport is still plain HTTP - both need a domain name and a reverse proxy to close properly.
 - `sonarqube_admin_password` isn't wired up yet - SonarQube CE needs a post-start API call to set it, not just a Terraform variable.
 
