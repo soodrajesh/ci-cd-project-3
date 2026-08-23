@@ -20,7 +20,7 @@
 provider "aws" {
   region  = var.region
   profile = var.aws_profile
-  
+
   # Default tags for all resources
   default_tags {
     tags = {

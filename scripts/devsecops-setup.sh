@@ -536,7 +536,13 @@ main() {
     if ! configure_firewall; then
         log_warn "Firewall configuration had issues, but continuing..."
     fi
-    
+
+    # Jenkins plugins/job, monitor script, GitHub webhook - see the comment on
+    # finalize_jenkins_and_webhook() for why this needs to be an actual call now.
+    if ! finalize_jenkins_and_webhook; then
+        log_warn "Finalize step (plugins/monitor/webhook) had issues, but continuing..."
+    fi
+
     # Final system cleanup
     log_info "Cleaning up temporary files..."
     apt-get clean
@@ -645,13 +651,13 @@ install_jenkins() {
     if ! add_repository "jenkins" "${jenkins_repo_url}" "${jenkins_key_url}"; then
         log_error "Failed to add Jenkins repository"
         return 1
-    }
+    fi
     
     # Install Jenkins
     if ! install_packages "jenkins"; then
         log_error "Failed to install Jenkins"
         return 1
-    }
+    fi
     
     # Configure Jenkins
     local jenkins_config="/etc/sysconfig/jenkins"
@@ -672,13 +678,13 @@ install_jenkins() {
     if ! enable_and_start_service jenkins; then
         log_error "Failed to start Jenkins service"
         return 1
-    }
+    fi
     
     # Wait for Jenkins to start
     if ! wait_for_service "Jenkins" 8080; then
         log_error "Jenkins did not start properly"
         return 1
-    }
+    fi
     
     log_info "Jenkins installed and configured successfully"
     log_info "Initial admin password: $(cat /var/lib/jenkins/secrets/initialAdminPassword 2>/dev/null || echo 'Not available')"
@@ -717,7 +723,7 @@ install_sonarqube() {
     if ! wait_for_service "SonarQube" 9000; then
         log_error "SonarQube did not start properly"
         return 1
-    }
+    fi
     
     log_info "SonarQube installed and configured successfully"
     log_info "Access SonarQube at: http://$(curl -s ifconfig.me):9000"
@@ -927,144 +933,21 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
         exit 1
     fi
 fi
-# Set JAVA_HOME globally if not already set
-    if ! grep -q 'JAVA_HOME=' /etc/environment; then
-        echo 'export JAVA_HOME=/usr/lib/jvm/java-17-amazon-corretto' >> /etc/environment
-        echo 'export PATH=$JAVA_HOME/bin:$PATH' >> /etc/environment
-    fi
-    
-    
-    # Configure Jenkins to use Java 17
-    mkdir -p /etc/systemd/system/jenkins.service.d
-    cat > /etc/systemd/system/jenkins.service.d/java17.conf << EOF
-[Service]
-Environment="JAVA_HOME=/usr/lib/jvm/java-17-amazon-corretto"
-EOF
-    
-    log "Java 17 installation and configuration completed"
-    
-    # Install Jenkins
-    log "Installing Jenkins..."
-    wget -O /etc/yum.repos.d/jenkins.repo https://pkg.jenkins.io/redhat-stable/jenkins.repo
-    rpm --import https://pkg.jenkins.io/redhat-stable/jenkins.io-2023.key
-    yum install -y jenkins
-    
-    # Start Jenkins
-    systemctl daemon-reload
-    systemctl enable jenkins
-    systemctl start jenkins
-    
-    # Wait for Jenkins to initialize
-    log "Waiting for Jenkins to initialize..."
-    for i in {1..12}; do
-        if [ -f "$JENKINS_HOME/secrets/initialAdminPassword" ]; then
-            JENKINS_PASSWORD=$(cat "$JENKINS_HOME/secrets/initialAdminPassword")
-            log "Jenkins initialized successfully. Admin password: $JENKINS_PASSWORD"
-            break
-        fi
-        log "Waiting for Jenkins initialization... ($i/12)"
-        sleep 10
-    done
-    
-    # Install Docker
-    log "Installing Docker..."
-    yum install -y docker
-    systemctl enable docker
-    systemctl start docker
-    usermod -aG docker ec2-user
-    usermod -aG docker jenkins
-    
-    # Install Docker Compose
-    log "Installing Docker Compose..."
-    curl -L "https://github.com/docker/compose/releases/latest/download/docker-compose-$(uname -s)-$(uname -m)" -o /usr/local/bin/docker-compose
-    chmod +x /usr/local/bin/docker-compose
-    ln -sf /usr/local/bin/docker-compose /usr/bin/docker-compose
-    
-    # Install Python 3 and security tools
-    log "Installing Python 3 and security tools..."
-    yum install -y python3 python3-pip
-    python3 -m pip install --upgrade pip
-    
-    # Install security tools for ec2-user
-    sudo -u ec2-user bash << 'USER_SCRIPT'
-    export PATH="$HOME/.local/bin:$PATH"
-    pip3 install --user checkov bandit safety detect-secrets semgrep 2>/dev/null || echo "Some security tools failed to install"
-    echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
-USER_SCRIPT
-    
-    # Install Node.js and Snyk
-    log "Installing Node.js..."
-    curl -sL https://rpm.nodesource.com/setup_18.x | bash -
-    yum install -y nodejs
-    npm install -g snyk || log "Snyk installation failed"
-    
-    # Install AWS CLI v2
-    if ! command -v aws >/dev/null 2>&1; then
-        log "Installing AWS CLI v2..."
-        cd /tmp
-        curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
-        unzip awscliv2.zip
-        ./aws/install
-        rm -rf aws awscliv2.zip
-    fi
-    
-    # Install Terraform
-    if ! command -v terraform >/dev/null 2>&1; then
-        log "Installing Terraform..."
-        TERRAFORM_VERSION="1.6.6"
-        cd /tmp
-        wget "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
-        unzip "terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
-        mv terraform /usr/local/bin/
-        chmod +x /usr/local/bin/terraform
-        rm "terraform_${TERRAFORM_VERSION}_linux_amd64.zip"
-    fi
-    
-    # Setup SonarQube with Docker
-    log "Setting up SonarQube..."
-    mkdir -p /opt/sonarqube
-    cd /opt/sonarqube
-    
-    # Set kernel parameters for SonarQube
-    echo 'vm.max_map_count=524288' >> /etc/sysctl.conf
-    echo 'fs.file-max=131072' >> /etc/sysctl.conf
-    sysctl -p
-    
-    # Create docker-compose.yml for SonarQube
-    cat > docker-compose.yml << EOF
-version: '3.8'
-services:
-  sonarqube:
-    image: sonarqube:community
-    container_name: sonarqube
-    restart: unless-stopped
-    environment:
-      SONAR_JDBC_URL: jdbc:h2:mem:sonar
-    ports:
-      - "9000:9000"
-    volumes:
-      - sonarqube_data:/opt/sonarqube/data
-      - sonarqube_extensions:/opt/sonarqube/extensions
-      - sonarqube_logs:/opt/sonarqube/logs
-    ulimits:
-      memlock:
-        soft: -1
-        hard: -1
-      nofile:
-        soft: 65536
-        hard: 65536
-    mem_limit: 1g
-
-volumes:
-  sonarqube_data:
-  sonarqube_extensions:
-  sonarqube_logs:
-EOF
-    
-    # Start SonarQube
-    docker-compose up -d
-    log "SonarQube container started"
-    
+# ==============================================================================
+# Finalize: Jenkins plugins/job, on-box monitor script, GitHub webhook
+# ==============================================================================
+# This used to be ~380 lines of top-level (non-function) code sitting after the
+# exit 0/exit 1 above - meaning it could never run (exit terminates the process
+# first) even before accounting for the syntax error at its end (an orphaned }
+# with nothing to match: verified with bash -n, bisecting the file to find it).
+# Most of that dead code (~140 lines, not kept here) duplicated install_jenkins(),
+# configure_docker(), install_security_tools(), and install_sonarqube() above -
+# via yum, which would have failed outright on this apt-based Debian/Ubuntu setup
+# even if it had been reachable. What is kept below (Jenkins plugin install, the
+# DevSecOps-Test pipeline job, the monitor script, and the GitHub webhook) was not
+# duplicated anywhere else, so it is wired in for real now: an actual function,
+# called from main() before it returns, instead of unreachable trailing code.
+finalize_jenkins_and_webhook() {
     # Configure Jenkins plugins and jobs
     log "Configuring Jenkins..."
     wait_for_service "Jenkins" 8080
@@ -1168,7 +1051,9 @@ if systemctl is-active --quiet jenkins; then
     if curl -s -f http://localhost:8080/login > /dev/null; then
         echo "  [OK] Web Interface: Accessible at http://$(hostname -I | awk '{print $1}'):8080"
         if [ -f /var/lib/jenkins/secrets/initialAdminPassword ]; then
-            echo "  [PWD] Admin Password: $(sudo cat /var/lib/jenkins/secrets/initialAdminPassword)"
+            echo "  [PWD] Admin password set - not printed here (this script's output tends to end up in shell"
+            echo "        history, tmux logs, or pasted into a ticket). Run this to view it when you actually need it:"
+            echo "        sudo cat /var/lib/jenkins/secrets/initialAdminPassword"
         fi
     else
         echo "  [ERROR] Web Interface: Not accessible"
@@ -1207,8 +1092,8 @@ done
 echo ""
 
 echo "Quick Access:"
-echo "  Jenkins: http://$(hostname -I | awk '{print $1}'):8080 (admin/$(sudo cat /var/lib/jenkins/secrets/initialAdminPassword 2>/dev/null || echo 'password-not-found'))"
-echo "  SonarQube: http://$(hostname -I | awk '{print $1}'):9000 (admin/admin)"
+echo "  Jenkins: http://$(hostname -I | awk '{print $1}'):8080 (admin / run: sudo cat /var/lib/jenkins/secrets/initialAdminPassword)"
+echo "  SonarQube: http://$(hostname -I | awk '{print $1}'):9000 (admin / change the default password on first login if you haven't already)"
 echo "  SSH: ssh -i ~/Downloads/opsworx-ie.pem ec2-user@$(hostname -I | awk '{print $1}')"
 EOF
     
@@ -1241,13 +1126,25 @@ if [ -f /var/lib/jenkins/secrets/initialAdminPassword ]; then
     
     # Get GitHub token from AWS Parameter Store
     GITHUB_TOKEN=$(aws ssm get-parameter --name "/github-auto-commit/github-token" --with-decryption --region "$AWS_REGION" --query 'Parameter.Value' --output text 2>/dev/null)
-    
-    if [ -n "$GITHUB_TOKEN" ] && [ "$GITHUB_TOKEN" != "None" ]; then
-        log "Retrieved GitHub token from Parameter Store"
-        
-        # Configure GitHub webhook
+
+    # Get the webhook secret from AWS Parameter Store (aws_ssm_parameter.github_webhook_secret
+    # in devsecops-server.tf, sourced from var.github_webhook_secret). Without this, GitHub
+    # signs nothing and Jenkins validates nothing on incoming deliveries - anyone who finds the
+    # webhook URL could POST a forged payload and trigger a build.
+    WEBHOOK_SECRET=$(aws ssm get-parameter --name "/github-auto-commit/webhook-secret" --with-decryption --region "$AWS_REGION" --query 'Parameter.Value' --output text 2>/dev/null)
+
+    if [ -n "$GITHUB_TOKEN" ] && [ "$GITHUB_TOKEN" != "None" ] && [ -n "$WEBHOOK_SECRET" ] && [ "$WEBHOOK_SECRET" != "None" ]; then
+        log "Retrieved GitHub token and webhook secret from Parameter Store"
+
+        # Configure GitHub webhook. Still plain HTTP, not HTTPS - there's no TLS in front of
+        # Jenkins on this box (would need a domain name and a reverse proxy with a real cert;
+        # a self-signed cert wouldn't help, since insecure_ssl would still need to be set to
+        # accept it, and that only weakens cert *validation* - it does nothing for the config.secret
+        # signature this now carries). Documented as a known limitation, not silently claimed as
+        # fixed - see README's Known gaps. insecure_ssl is left unset (defaults to "0", verify
+        # certs) since it's meaningless for a plain http:// target anyway.
         WEBHOOK_URL="http://$(curl -s http://169.254.169.254/latest/meta-data/public-ipv4):8080/github-webhook/"
-        
+
         curl -s -X POST \
             -H "Authorization: token $GITHUB_TOKEN" \
             -H "Content-Type: application/json" \
@@ -1258,14 +1155,14 @@ if [ -f /var/lib/jenkins/secrets/initialAdminPassword ]; then
                 \"config\": {
                     \"url\": \"$WEBHOOK_URL\",
                     \"content_type\": \"json\",
-                    \"insecure_ssl\": \"1\"
+                    \"secret\": \"$WEBHOOK_SECRET\"
                 }
             }" \
             "https://api.github.com/repos/soodrajesh/ci-cd-project-3/hooks" && \
-            log "GitHub webhook configured successfully" || \
+            log "GitHub webhook configured successfully (signed with a secret - configure the same secret in Jenkins' GitHub plugin so deliveries are actually verified, not just signed)" || \
             log "GitHub webhook configuration failed"
     else
-        log "GitHub token not available in Parameter Store"
+        log "GitHub token or webhook secret not available in Parameter Store - skipping webhook registration rather than registering one unsigned"
     fi
 else
     log "Jenkins password not available"
@@ -1289,6 +1186,7 @@ EOF
     chown ec2-user:ec2-user /home/ec2-user/devsecops-setup-complete.txt
     
     log "DevSecOps platform is ready for use!"
+    return 0
 }
 
 # Execute main function
